@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YTM Original — треки без заглушек
 // @namespace    ytm-original
-// @version      0.13.2
+// @version      0.13.3
 // @description  Подменяет заглушённые русские треки в YouTube Music на загрузки без заглушек
 // @match        https://music.youtube.com/*
 // @run-at       document-idle
@@ -12,7 +12,7 @@
     'use strict';
 
     const TAG = '[YTM-Original]';
-    const GM_VERSION = '0.13.2';
+    const GM_VERSION = '0.13.3';
     // Журнал: в консоль и в меню (последние события — чтобы видеть ошибки без консоли).
     const journal = [];
     const log = (...args) => {
@@ -599,13 +599,97 @@
     }
 
     // Все хранилища очередей на странице (их может быть несколько — в миксе первое бывает пустым).
-    function allQueueStores() {
-        const nodes = [...document.querySelectorAll('ytmusic-player-queue, #queue, ytmusic-app, ytmusic-player-page')];
-        const stores = [];
-        nodes.forEach((node) => {
-            const s = storeOf(node);
-            if (s && !stores.includes(s)) stores.push(s);
+    // Сначала известные места; если ни в одном нет играющего трека — все компоненты страницы и их
+    // свойства на 2 уровня (YTM переносит хранилище очереди, известные места бывают пустыми).
+    const storeOwners = new Map(); // хранилище -> где нашли (для журнала)
+    let foundStore = null; // найденное глубоким поиском — проверяем первым
+    let lastDeepScan = 0;
+
+    function isStore(s) {
+        return !!s && typeof s.dispatch === 'function' && typeof s.getState === 'function';
+    }
+
+    function hasQueueState(s) {
+        try {
+            const q = s.getState().queue;
+            return !!q && typeof q === 'object' && Array.isArray(q.items);
+        } catch (e) {
+            return false;
+        }
+    }
+
+    function storeHas(s, videoId) {
+        return !!videoId && storeItems(s).some((item) => itemRenderers(item).some((r) => r.videoId === videoId));
+    }
+
+    function deepFindStores(add) {
+        const seen = new Set();
+        const scan = (obj, where, depth) => {
+            if (!obj || typeof obj !== 'object' || seen.has(obj) || obj === window || obj instanceof Node) return;
+            seen.add(obj);
+            if (isStore(obj)) {
+                add(obj, where);
+                return;
+            }
+            if (depth <= 0) return;
+            let keys;
+            try {
+                keys = Object.keys(obj);
+            } catch (e) {
+                return;
+            }
+            keys.forEach((k) => {
+                let v;
+                try {
+                    v = obj[k];
+                } catch (e) {
+                    return;
+                }
+                if (v && typeof v === 'object') scan(v, `${where}.${k}`, depth - 1);
+            });
+        };
+        document.querySelectorAll('*').forEach((node) => {
+            if (!node.tagName.includes('-')) return; // только компоненты YTM
+            const tag = node.tagName.toLowerCase();
+            let keys;
+            try {
+                keys = Object.keys(node);
+            } catch (e) {
+                return;
+            }
+            ['store', 'queue', 'store_', 'queue_'].concat(keys).forEach((k) => {
+                let v;
+                try {
+                    v = node[k];
+                } catch (e) {
+                    return;
+                }
+                if (v && typeof v === 'object') scan(v, `${tag}.${k}`, 2);
+            });
         });
+    }
+
+    function allQueueStores() {
+        const stores = [];
+        const add = (s, where) => {
+            if (!isStore(s) || stores.includes(s) || !hasQueueState(s)) return;
+            stores.push(s);
+            if (!storeOwners.has(s)) storeOwners.set(s, where);
+        };
+        if (foundStore) add(foundStore, storeOwners.get(foundStore));
+        document.querySelectorAll('ytmusic-player-queue, #queue, ytmusic-app, ytmusic-player-page')
+            .forEach((node) => add(storeOf(node), node.tagName.toLowerCase()));
+
+        const playing = currentId();
+        if (!stores.some((s) => storeHas(s, playing)) && Date.now() - lastDeepScan > 5000) {
+            lastDeepScan = Date.now();
+            deepFindStores(add);
+            const hit = stores.find((s) => storeHas(s, playing));
+            if (hit && hit !== foundStore) {
+                foundStore = hit;
+                log(`очередь: нашёл хранилище с текущим треком в ${storeOwners.get(hit)}`);
+            }
+        }
         return stores;
     }
 
@@ -636,11 +720,20 @@
             } catch (e) {
                 keys = 'ошибка';
             }
-            return `[${keys}]`;
+            return `[${storeOwners.get(s) || '?'} ${keys}]`;
         });
         const rows = document.querySelectorAll('ytmusic-player-queue-item').length;
         const lists = [...document.querySelectorAll('ytmusic-player-queue')].length;
-        return `хранилищ ${stores.length} ${stores.join(' ')}; элементов очереди ${lists}; строк-треков ${rows}`;
+        // Где на странице лежат данные играющего трека — подскажет, куда YTM перенёс очередь.
+        const playing = currentId();
+        const holders = [];
+        document.querySelectorAll('*').forEach((n) => {
+            if (holders.length >= 4 || !n.tagName.includes('-')) return;
+            const d = n.data || (n.__data && n.__data.data);
+            if (d && d.videoId === playing) holders.push(`${n.parentElement ? n.parentElement.tagName.toLowerCase() : ''}>${n.tagName.toLowerCase()}`);
+        });
+        return `хранилищ ${stores.length} ${stores.join(' ')}; элементов очереди ${lists}; строк-треков ${rows}; `
+            + `текущий трек в разметке: ${holders.join(', ') || 'нет'}`;
     }
 
     // Все варианты элемента очереди: «Трек» и «Видео» (у пары разные id).

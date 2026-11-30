@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "YTM Original — треки без заглушек",
-  "version": "0.13.2",
+  "version": "0.13.3",
   "description": "Подменяет заглушённые русские треки в YouTube Music на загрузки без заглушек",
   "icons": {
     "16": "icons/icon16.png",
