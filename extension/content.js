@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YTM Original — треки без заглушек
 // @namespace    ytm-original
-// @version      0.13.3
+// @version      0.13.4
 // @description  Подменяет заглушённые русские треки в YouTube Music на загрузки без заглушек
 // @match        https://music.youtube.com/*
 // @run-at       document-idle
@@ -12,7 +12,7 @@
     'use strict';
 
     const TAG = '[YTM-Original]';
-    const GM_VERSION = '0.13.3';
+    const GM_VERSION = '0.13.4';
     // Журнал: в консоль и в меню (последние события — чтобы видеть ошибки без консоли).
     const journal = [];
     const log = (...args) => {
@@ -194,21 +194,23 @@
         return `SAPISIDHASH ${ts}_${hex}`;
     }
 
-    async function innertube(endpoint, payload, language) {
+    // anonymous: запрос без куки и авторизации — YouTube не привяжет его к аккаунту.
+    // Нужно для поиска: иначе каждый запрос скрипта попадает в историю поиска владельца.
+    async function innertube(endpoint, payload, language, anonymous) {
         const cfg = window.ytcfg;
         if (!cfg || !cfg.get) throw new Error('ytcfg не найден');
 
         const key = cfg.get('INNERTUBE_API_KEY');
-        const headers = {
-            'Content-Type': 'application/json',
-            'X-Goog-AuthUser': String(cfg.get('SESSION_INDEX') || 0),
-            'X-Origin': location.origin,
-        };
-        const auth = await sapisidHash();
-        if (auth) headers.Authorization = auth;
+        const headers = { 'Content-Type': 'application/json', 'X-Origin': location.origin };
+        if (!anonymous) {
+            headers['X-Goog-AuthUser'] = String(cfg.get('SESSION_INDEX') || 0);
+            const auth = await sapisidHash();
+            if (auth) headers.Authorization = auth;
+        }
 
         let context = cfg.get('INNERTUBE_CONTEXT');
         if (language) context = Object.assign({}, context, { client: Object.assign({}, context.client, { hl: language }) });
+        if (anonymous) context = Object.assign({}, context, { user: {} });
         const body = Object.assign({ context }, payload);
 
         const url = `/youtubei/v1/${endpoint}?${key ? `key=${key}&` : ''}prettyPrint=false`;
@@ -217,7 +219,7 @@
         const timer = setTimeout(() => abort.abort(), 8000);
         try {
             const response = await fetch(url, {
-                method: 'POST', credentials: 'include', headers, body: JSON.stringify(body), signal: abort.signal,
+                method: 'POST', credentials: anonymous ? 'omit' : 'include', headers, body: JSON.stringify(body), signal: abort.signal,
             });
             if (!response.ok) throw new Error(`${endpoint} вернул ${response.status}`);
             return await response.json();
@@ -282,7 +284,8 @@
     async function search(query, filter) {
         const payload = { query };
         if (filter) payload.params = filter;
-        return parseItems(await innertube('search', payload));
+        // Анонимно: поиск скрипта не должен засорять историю поиска YouTube Music.
+        return parseItems(await innertube('search', payload, null, true));
     }
 
     // Дата публикации (YYYY-MM-DD) и просмотры видео.
